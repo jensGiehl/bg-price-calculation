@@ -4,17 +4,31 @@ import { countries } from './countries.mjs';
 const weights = [2, 5, 10];
 const normalize = value => value.replace(/\s+/gu, ' ').trim();
 
-function readTable($, table) {
+function firstLine(cell) {
+  return normalize(cell.find('p').first().text() || cell.text());
+}
+
+function onlinePriceText(cell) {
+  // The mobile layout also puts the purchase link in the online/retail price cell.
+  const price = cell.clone();
+  price.find('sup, small, a').remove();
+  return normalize(price.text());
+}
+
+function readTable($, table, onlineColumn = null) {
+  const productPattern = onlineColumn === null
+    ? /^(?:DHL )?Paket\s+(?:bis\s+)?(2|5|10)\s*kg\b/u
+    : /^(2|5|10)\s*kg\s*-\s*Paket$/u;
   const found = new Map();
   $(table).find('tr').each((_, row) => {
     const cells = $(row).children('td');
-    const product = cells.first();
-    const label = normalize(product.find('p').first().text() || product.text());
-    const match = label.match(/^(?:DHL )?Paket\s+(?:bis\s+)?(2|5|10)\s*kg\b/u);
+    const match = firstLine(cells.first()).match(productPattern);
     if (!match) return;
     const weight = Number(match[1]);
-    const priceCell = cells.last();
-    const priceMatch = normalize(priceCell.find('a').first().text()).match(/^(\d{1,3}),([0-9]{2})\s*EUR$/u);
+    const price = onlineColumn === null
+      ? normalize(cells.last().find('a').first().text())
+      : onlinePriceText(cells.eq(onlineColumn));
+    const priceMatch = price.match(/^(\d{1,3}),([0-9]{2})\s*(?:EUR|€)$/u);
     if (!priceMatch) throw new Error(`Online price for ${weight} kg is missing or ambiguous.`);
     const cents = Number(priceMatch[1]) * 100 + Number(priceMatch[2]);
     if (found.has(weight)) throw new Error(`Duplicate ${weight} kg product in price table.`);
@@ -51,10 +65,20 @@ export function parseEuPrices(html) {
 
 export function parseDomesticPrices(html) {
   const $ = load(html);
-  const tables = $('table').filter((_, table) => $(table).find('td').toArray()
-    .some(cell => /^DHL Paket 2 kg\b/u.test(normalize($(cell).find('p').first().text() || $(cell).text()))));
-  if (!tables.length) throw new Error('Domestic DHL Paket table is missing.');
-  const prices = tables.toArray().map(table => readTable($, table));
+  const prices = [];
+  for (const table of $('table').toArray()) {
+    // The letter table also lists the 2 kg Paket, but only has a "Preis" column.
+    const headers = $(table).find('thead th').toArray().map(cell => firstLine($(cell)));
+    const onlineColumn = headers.indexOf('Onlinepreis');
+    if (headers[0] === 'Produkt' && onlineColumn !== -1) {
+      if (headers.lastIndexOf('Onlinepreis') !== onlineColumn) throw new Error('Ambiguous Onlinepreis column.');
+      prices.push(readTable($, table, onlineColumn));
+    } else if ($(table).find('td:first-child').toArray()
+      .some(cell => /^DHL Paket 2 kg\b/u.test(firstLine($(cell))))) {
+      prices.push(readTable($, table));
+    }
+  }
+  if (!prices.length) throw new Error('Domestic DHL Paket table is missing.');
   if (prices.some(price => JSON.stringify(price) !== JSON.stringify(prices[0]))) {
     throw new Error('Conflicting domestic DHL Paket prices.');
   }
